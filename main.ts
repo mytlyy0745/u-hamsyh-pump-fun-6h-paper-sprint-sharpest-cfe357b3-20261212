@@ -74,6 +74,7 @@ interface Held {
   entrySlot: number;
   peakRatio: number;
   soldHalf: boolean;
+  added: boolean;
 }
 
 const coins = new Map<string, Coin>();
@@ -244,12 +245,12 @@ function evaluate(state: BotState, mint: string, slot: number): Candidate | null
   if (
     (attempts.get(mint) ?? 0) < 3 &&
     age <= 9000 &&
-    coin.peakReal >= 28 * SOL &&
+    coin.peakReal >= 60 * SOL &&
     real >= 8 * SOL &&
-    real <= 0.68 * coin.peakReal &&
+    real <= 0.5 * coin.peakReal &&
     coin.buyers.size >= 12 &&
     flow.buy >= 1.5 * SOL &&
-    flowShare >= 0.65 &&
+    flowShare >= 0.8 &&
     coin.lastBuy &&
     topBuyerShare(coin) <= 0.5 &&
     cap >= MIN_MAIN_STAKE
@@ -299,7 +300,7 @@ function onBatch(state: BotState, batch: Batch): OrderInput[] {
   for (const [mint, pos] of state.positions) {
     if (orders.length >= maxOrders) break;
     if (pendingMints.has(mint)) continue;
-    const meta = held.get(mint) ?? { kind: 'mom' as const, entrySlot: slot, peakRatio: 1, soldHalf: false };
+    const meta = held.get(mint) ?? { kind: 'mom' as const, entrySlot: slot, peakRatio: 1, soldHalf: false, added: false };
     held.set(mint, meta);
     const cost = Number(pos.cost_lamports);
     if (cost <= 0 || pos.token_amount <= 0n) continue;
@@ -309,6 +310,16 @@ function onBatch(state: BotState, batch: Batch): OrderInput[] {
     const coin = coins.get(mint);
     const flow = coin ? recentFlow(coin, slot, 200) : { buy: 0, sell: 0 };
 
+    // Pyramid once into a confirmed winner: the size cap binds every entry,
+    // so a second cap-sized buy is how a running position gets real weight.
+    if (meta.kind !== 'probe' && !meta.added && ratio >= 1.15 && ageHeld >= 30 && orders.length < maxOrders) {
+      const add = Math.min(Number(state.maxBuyLamports(mint)) * 0.98, 0.3 * SOL);
+      if (add >= MIN_MAIN_STAKE && free > add + tx) {
+        orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(add)), max_slippage_bps: BUY_SLIPPAGE_BPS });
+        free -= add + tx;
+        meta.added = true;
+      }
+    }
     let sellAll = false;
     let sellHalf = false;
     if (elapsed >= SELL_ALL_AFTER) sellAll = true;
@@ -368,7 +379,7 @@ function onBatch(state: BotState, batch: Batch): OrderInput[] {
       mainSlots -= 1;
       mainEntries += 1;
       attempts.set(c.mint, (attempts.get(c.mint) ?? 0) + 1);
-      held.set(c.mint, { kind: c.kind, entrySlot: slot, peakRatio: 1, soldHalf: false });
+      held.set(c.mint, { kind: c.kind, entrySlot: slot, peakRatio: 1, soldHalf: false, added: false });
     }
 
     // Guardrail pacing: aim for 22 round trips spread over the window; if we
@@ -399,7 +410,7 @@ function onBatch(state: BotState, batch: Batch): OrderInput[] {
         });
         probes += 1;
         probed.add(c.mint);
-        held.set(c.mint, { kind: 'probe', entrySlot: slot, peakRatio: 1, soldHalf: false });
+        held.set(c.mint, { kind: 'probe', entrySlot: slot, peakRatio: 1, soldHalf: false, added: false });
       }
     }
   }
