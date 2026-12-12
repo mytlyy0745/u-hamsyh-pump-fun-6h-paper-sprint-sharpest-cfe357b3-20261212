@@ -34,6 +34,12 @@ const PROBE_STAKE = 0.012 * SOL; // just above the 0.01 SOL round-trip guardrail
 const MIN_MAIN_STAKE = 0.05 * SOL;
 const MAX_MAIN_ENTRIES = 70;
 const MAX_PROBES = 32;
+// Slippage is deliberately asymmetric. Buys are tight (3.5%): a rejected
+// order costs nothing and the attempts counter refunds the retry, so
+// refusing a fill that already ran away beats chasing it. Sells are wide
+// (40%): every exit here is mechanical (stop, trail, time), and a rejected
+// exit leaves the position riding a falling curve — landing the sell
+// matters far more than squeezing the last few percent of price.
 const BUY_SLIPPAGE_BPS = 350;
 const SELL_SLIPPAGE_BPS = 4000;
 const STOP_LOSS = 0.85; // exit when estimated sell value / cost falls to this
@@ -101,7 +107,10 @@ function estSellValue(state: BotState, mint: string, tokens: bigint): number {
   const vt = Number(c.virtual_token_reserves);
   const vq = Number(c.virtual_quote_reserves);
   const tok = Number(tokens);
-  if (vt <= 0 || tok <= 0) return 0;
+  // Degenerate curve (empty quote side): no meaningful exit value exists,
+  // and letting the formula run would yield a negative estimate that
+  // poisons every ratio-based exit check downstream.
+  if (vt <= 0 || vq <= 0 || tok <= 0) return 0;
   // Constant-product output, then ~1.25% curve fees.
   return ((vq * tok) / (vt + tok)) * 0.9875;
 }
